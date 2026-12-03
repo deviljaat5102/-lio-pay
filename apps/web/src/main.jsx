@@ -159,7 +159,7 @@ function App() {
     if (error) setMessage(error.message); else { setMessage('User status updated.'); await refreshAdmin(); }
   }
 
-  const filtered = useMemo(() => payments.filter(p => (filter === 'all' || p.status === filter) && (p.utr_number.toLowerCase().includes(search.toLowerCase()) || (users.find(u => u.id === p.user_id)?.user_code || '').toLowerCase().includes(search.toLowerCase()))), [payments, filter, search, users]);
+  const filtered = useMemo(() => payments.filter(p => (filter === 'all' || p.status === filter) && ((p.utr_number || '').toLowerCase().includes(search.toLowerCase()) || (users.find(u => u.id === p.user_id)?.user_code || '').toLowerCase().includes(search.toLowerCase()))), [payments, filter, search, users]);
   const totals = useMemo(() => ({ approved: Object.values(balances).reduce((s,b)=>s+Number(b.approved_amount||0),0), rejected: Object.values(balances).reduce((s,b)=>s+Number(b.rejected_amount||0),0) }), [balances]);
   const myBalance = balances[profile?.id] || {};
   const counts = useMemo(() => ({ pending: payments.filter(p => p.status === 'pending').length, accepted: payments.filter(p => p.status === 'accepted').length, rejected: payments.filter(p => p.status === 'rejected').length }), [payments]);
