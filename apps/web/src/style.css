@@ -8,3 +8,11 @@
 .amount-label{display:block;margin-top:8px;color:#17345d;font-size:15px}
 .reset-button{margin-top:6px;border-color:#f0c7c7;color:#b42332}
 @media(max-width:650px){.decision button{flex:1;min-height:62px;font-size:17px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.appeal-form,.appeal-preview{margin-top:18px;padding:16px;border:1px solid #d9e3f2;border-radius:14px;background:#f8fbff}
+.appeal-form{display:grid;gap:12px}
+.appeal-form label{display:grid;gap:7px;font-weight:650;color:#40516b}
+.appeal-form input[type=file],.appeal-form textarea{width:100%;padding:12px;border:1px solid #d9e3f2;border-radius:10px;background:white;color:#172b4d}
+.appeal-form .primary{width:100%;min-height:48px}
+.appeal-preview{border-color:#e5c98c;background:#fffaf0}
+.appeal-preview>b{display:block;margin-bottom:10px;color:#805b16}
