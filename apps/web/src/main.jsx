@@ -53,6 +53,8 @@ function App() {
     const { data, error } = await supabase.from('payment_requests').select('*').order('created_at', { ascending: false });
     if (error) return setMessage(error.message);
     setPayments(data || []);
+    const bal = await supabase.from('user_balances').select('*').eq('user_id', session.user.id).maybeSingle();
+    if (!bal.error) setBalances(bal.data ? { [session.user.id]: bal.data } : {});
     await loadImages(data || []);
   }
 
@@ -124,7 +126,7 @@ function App() {
   }
 
   const filtered = useMemo(() => payments.filter(p => (filter === 'all' || p.status === filter) && (p.utr_number.toLowerCase().includes(search.toLowerCase()) || (users.find(u => u.id === p.user_id)?.user_code || '').toLowerCase().includes(search.toLowerCase()))), [payments, filter, search, users]);
-  const totals = useMemo(() => ({ approved: payments.filter(p=>p.status==='accepted').reduce((s,p)=>s+Number(p.amount||0),0), rejected: payments.filter(p=>p.status==='rejected').reduce((s,p)=>s+Number(p.amount||0),0) }), [payments]);
+  const totals = useMemo(() => ({ approved: Object.values(balances).reduce((s,b)=>s+Number(b.approved_amount||0),0), rejected: Object.values(balances).reduce((s,b)=>s+Number(b.rejected_amount||0),0) }), [balances]);
   const myBalance = balances[profile?.id] || {};
   const counts = useMemo(() => ({ pending: payments.filter(p => p.status === 'pending').length, accepted: payments.filter(p => p.status === 'accepted').length, rejected: payments.filter(p => p.status === 'rejected').length }), [payments]);
 
