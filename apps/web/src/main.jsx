@@ -1,6 +1,151 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Home, ArrowDownToLine, ArrowUpFromLine, History, Users, ShieldCheck, Bell, WalletCards } from 'lucide-react';
+import { createClient } from '@supabase/supabase-js';
+import { ShieldCheck, Users, ClipboardList, LogOut, RefreshCw, UploadCloud, CheckCircle2, XCircle, Search, Eye, WalletCards } from 'lucide-react';
 import './style.css';
-function App(){return <div className="shell"><aside className="sidebar"><div className="brand"><span className="mark">L</span><b>LIO PAY</b></div><nav><a className="active"><Home/>Overview</a><a><WalletCards/>Wallet</a><a><History/>Transactions</a><a><Users/>P2P Marketplace</a><a><ShieldCheck/>Security</a></nav><div className="sidefoot">Independent LIO PAY preview</div></aside><main><header><div><small>WELCOME BACK</small><h1>Your money, in view.</h1></div><button className="iconbtn"><Bell size={18}/></button></header><section className="hero"><div><span className="eyebrow">TOTAL WALLET BALANCE · DEMO</span><h2>₹ 24,850.00</h2><p>Preview balance only — no real funds are held.</p><div className="actions"><button><ArrowDownToLine/> Add funds</button><button className="light"><ArrowUpFromLine/> Withdraw</button></div></div><div className="orb">₹</div></section><section className="quick"><article><div className="tile blue"><ArrowDownToLine/></div><b>Deposit</b><small>Payment flow</small></article><article><div className="tile violet"><ArrowUpFromLine/></div><b>Withdraw</b><small>Request flow</small></article><article><div className="tile green"><Users/></div><b>P2P Trade</b><small>Marketplace</small></article><article><div className="tile amber"><History/></div><b>History</b><small>Activity log</small></article></section><section className="panel"><div className="panelhead"><div><h3>Recent activity</h3><p>Sample records for interface preview</p></div><a>View all</a></div><div className="activity"><span className="activityicon"><ArrowDownToLine/></span><div><b>Wallet top-up · Demo</b><small>Today, 10:42 AM</small></div><strong className="positive">+ ₹2,000.00</strong></div><div className="activity"><span className="activityicon"><ArrowUpFromLine/></span><div><b>Withdrawal · Demo</b><small>Yesterday, 04:18 PM</small></div><strong>− ₹750.00</strong></div></section><footer>© 2026 LIO PAY · Demo interface · Not a bank or payment provider</footer></main></div>}
+
+const supabase = createClient(import.meta.env.VITE_SUPABASE_URL || '', import.meta.env.VITE_SUPABASE_ANON_KEY || '');
+const moneyDate = (value) => new Date(value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+
+function App() {
+  const [session, setSession] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [mode, setMode] = useState('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [users, setUsers] = useState([]);
+  const [payments, setPayments] = useState([]);
+  const [selectedUser, setSelectedUser] = useState('');
+  const [utr, setUtr] = useState('');
+  const [screenshot, setScreenshot] = useState(null);
+  const [tab, setTab] = useState('overview');
+  const [filter, setFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [signedImages, setSignedImages] = useState({});
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!session?.user) { setProfile(null); return; }
+    loadProfile();
+  }, [session?.user?.id]);
+
+  async function loadProfile() {
+    const { data, error } = await supabase.from('profiles').select('*').eq('id', session.user.id).single();
+    if (error) setMessage(error.message); else setProfile(data);
+  }
+
+  useEffect(() => {
+    if (profile?.role === 'admin') refreshAdmin();
+    if (profile?.role === 'user') refreshPayments();
+  }, [profile?.id, profile?.role]);
+
+  async function refreshPayments() {
+    const { data, error } = await supabase.from('payment_requests').select('*').order('created_at', { ascending: false });
+    if (error) return setMessage(error.message);
+    setPayments(data || []);
+    await loadImages(data || []);
+  }
+
+  async function refreshAdmin() {
+    const [u, p] = await Promise.all([
+      supabase.from('profiles').select('id,user_code,full_name,role,is_active,created_at').order('created_at', { ascending: false }),
+      supabase.from('payment_requests').select('*').order('created_at', { ascending: false })
+    ]);
+    if (u.error) setMessage(u.error.message); else setUsers(u.data || []);
+    if (p.error) setMessage(p.error.message); else { setPayments(p.data || []); await loadImages(p.data || []); }
+  }
+
+  async function loadImages(rows) {
+    const pairs = await Promise.all(rows.map(async (row) => {
+      if (!row.screenshot_path) return [row.id, ''];
+      const { data } = await supabase.storage.from('payment-screenshots').createSignedUrl(row.screenshot_path, 900);
+      return [row.id, data?.signedUrl || ''];
+    }));
+    setSignedImages(Object.fromEntries(pairs));
+  }
+
+  async function authenticate(event) {
+    event.preventDefault(); setBusy(true); setMessage('');
+    try {
+      if (!import.meta.env.VITE_SUPABASE_URL || !import.meta.env.VITE_SUPABASE_ANON_KEY) throw new Error('App configuration missing. Add Supabase environment variables in Vercel.');
+      if (mode === 'signup') {
+        const { error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: fullName } } });
+        if (error) throw error;
+        setMessage('Account created. Sign in to continue. If email confirmation is enabled, verify your email first.');
+        setMode('login');
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+      }
+    } catch (e) { setMessage(e.message); } finally { setBusy(false); }
+  }
+
+  async function createPayment(event) {
+    event.preventDefault(); setBusy(true); setMessage('');
+    try {
+      if (!selectedUser || !utr.trim() || !screenshot) throw new Error('Select a user, enter UTR and choose a screenshot.');
+      if (!/^\d{6,30}$/.test(utr.trim())) throw new Error('Enter a valid UTR number (6–30 digits).');
+      if (!['image/jpeg','image/png','image/webp'].includes(screenshot.type) || screenshot.size > 10 * 1024 * 1024) throw new Error('Upload JPG, PNG or WebP image up to 10 MB.');
+      const ext = screenshot.name.split('.').pop().toLowerCase();
+      const path = selectedUser + '/' + crypto.randomUUID() + '.' + ext;
+      const { error: uploadError } = await supabase.storage.from('payment-screenshots').upload(path, screenshot, { contentType: screenshot.type, upsert: false });
+      if (uploadError) throw uploadError;
+      const { error } = await supabase.from('payment_requests').insert({ user_id: selectedUser, created_by: session.user.id, utr_number: utr.trim(), screenshot_path: path });
+      if (error) { await supabase.storage.from('payment-screenshots').remove([path]); throw error; }
+      setUtr(''); setScreenshot(null); setSelectedUser(''); setMessage('Payment details assigned to user successfully.'); await refreshAdmin();
+    } catch (e) { setMessage(e.message); } finally { setBusy(false); }
+  }
+
+  async function decide(row, decision) {
+    if (!window.confirm('Confirm ' + decision.toUpperCase() + ' for UTR ' + row.utr_number + '?')) return;
+    setBusy(true); setMessage('');
+    const { error } = await supabase.rpc('respond_to_payment', { p_request_id: row.id, p_decision: decision });
+    if (error) setMessage(error.message); else setMessage('Your response has been saved.');
+    await refreshPayments(); setBusy(false);
+  }
+
+  async function toggleUser(user) {
+    const { error } = await supabase.from('profiles').update({ is_active: !user.is_active }).eq('id', user.id);
+    if (error) setMessage(error.message); else { setMessage('User status updated.'); await refreshAdmin(); }
+  }
+
+  const filtered = useMemo(() => payments.filter(p => (filter === 'all' || p.status === filter) && (p.utr_number.toLowerCase().includes(search.toLowerCase()) || (users.find(u => u.id === p.user_id)?.user_code || '').toLowerCase().includes(search.toLowerCase()))), [payments, filter, search, users]);
+  const counts = useMemo(() => ({ pending: payments.filter(p => p.status === 'pending').length, accepted: payments.filter(p => p.status === 'accepted').length, rejected: payments.filter(p => p.status === 'rejected').length }), [payments]);
+
+  if (!session) return <div className="auth-wrap"><div className="auth-card"><div className="brand"><span className="mark">L</span><b>LIO PAY</b></div><span className="eyebrow">SECURE PAYMENT PORTAL</span><h1>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h1><p className="muted">Sign in to view your assigned payment details.</p><form onSubmit={authenticate} className="stack">{mode === 'signup' && <label>Full name<input required value={fullName} onChange={e=>setFullName(e.target.value)} placeholder="Your name"/></label>}<label>Email address<input required type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="name@example.com"/></label><label>Password<input required minLength="8" type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 8 characters"/></label><button className="primary" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button></form><button className="text-button" onClick={()=>{setMode(mode==='login'?'signup':'login');setMessage('')}}>{mode==='login'?'New user? Create an account':'Already registered? Sign in'}</button>{message && <p className="notice">{message}</p>}</div></div>;
+
+  if (!profile) return <div className="loading">Loading your LIO PAY profile…</div>;
+  if (!profile.is_active) return <div className="loading"><h2>Account disabled</h2><button onClick={()=>supabase.auth.signOut()}>Sign out</button></div>;
+
+  return <div className="app-shell">
+    <aside className="sidebar"><div className="brand"><span className="mark">L</span><b>LIO PAY</b></div><div className="role-label">{profile.role === 'admin' ? 'ADMIN CONSOLE' : 'CUSTOMER PORTAL'}</div><nav>
+      <button className={tab==='overview'?'nav-active':''} onClick={()=>setTab('overview')}><ClipboardList/>Overview</button>
+      {profile.role==='admin' && <button className={tab==='users'?'nav-active':''} onClick={()=>setTab('users')}><Users/>Users</button>}
+      <button className={tab==='payments'?'nav-active':''} onClick={()=>setTab('payments')}><WalletCards/>Payment requests</button>
+    </nav><div className="sidebar-bottom"><div className="avatar">{(profile.full_name||'U').slice(0,1).toUpperCase()}</div><div className="who"><b>{profile.full_name || 'LIO PAY User'}</b><small>{profile.user_code}</small></div><button className="logout" title="Sign out" onClick={()=>supabase.auth.signOut()}><LogOut size={18}/></button></div></aside>
+    <main className="main-area"><header className="topbar"><div><span className="eyebrow">{profile.role==='admin'?'ADMINISTRATION':'YOUR ACCOUNT'}</span><h1>{tab==='users'?'User management':tab==='payments'?'Payment requests':'Overview'}</h1></div><button className="refresh" onClick={()=>profile.role==='admin'?refreshAdmin():refreshPayments()}><RefreshCw size={16}/> Refresh</button></header>
+      {message && <div className="notice">{message}<button onClick={()=>setMessage('')}>×</button></div>}
+      {tab==='overview' && <><div className="welcome"><div><span className="eyebrow">LIO PAY DASHBOARD</span><h2>{profile.role==='admin'?'Manage payment assignments':'Welcome, '+(profile.full_name||'User')}</h2><p>{profile.role==='admin'?'Assign UTR details and review customer responses.':'Your unique account ID and payment request status at a glance.'}</p></div><ShieldCheck size={58}/></div><div className="stats"><article><small>Total requests</small><b>{payments.length}</b></article><article><small>Pending</small><b className="amber-text">{counts.pending}</b></article><article><small>Accepted</small><b className="green-text">{counts.accepted}</b></article><article><small>Rejected</small><b className="red-text">{counts.rejected}</b></article></div>
+      {profile.role==='admin' && <section className="panel"><div className="panel-heading"><div><h3>Assign payment details</h3><p>Select a registered user and attach UTR plus receipt image.</p></div></div><form className="assign-grid" onSubmit={createPayment}><label>Select user<select required value={selectedUser} onChange={e=>setSelectedUser(e.target.value)}><option value="">Choose a user…</option>{users.filter(u=>u.role==='user'&&u.is_active).map(u=><option key={u.id} value={u.id}>{u.user_code} — {u.full_name}</option>)}</select></label><label>UTR number<input required value={utr} onChange={e=>setUtr(e.target.value)} placeholder="Enter transaction UTR"/></label><label className="upload-label">Payment screenshot<input required type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setScreenshot(e.target.files?.[0]||null)}/><span><UploadCloud size={18}/>{screenshot?.name||'Choose image (max 10 MB)'}</span></label><button className="primary" disabled={busy}>Assign to user</button></form></section>}
+      <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'Latest payment responses':'Your payment requests'}</h3><p>Latest updates from your payment activity.</p></div><button className="link-button" onClick={()=>setTab('payments')}>View all</button></div><PaymentList rows={payments.slice(0,5)} users={users} images={signedImages} admin={profile.role==='admin'} onDecide={decide}/></section></>}
+      {tab==='users' && profile.role==='admin' && <section className="panel"><div className="panel-heading"><div><h3>Registered users</h3><p>Unique IDs are generated automatically when users register.</p></div><span className="count-pill">{users.length} accounts</span></div><div className="table-wrap"><table><thead><tr><th>Unique ID</th><th>Name</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>{users.map(u=><tr key={u.id}><td><b>{u.user_code}</b></td><td>{u.full_name||'—'}</td><td>{u.role}</td><td><span className={'status '+(u.is_active?'accepted':'rejected')}>{u.is_active?'Active':'Disabled'}</span></td><td><button className="small-button" onClick={()=>toggleUser(u)}>{u.is_active?'Disable':'Enable'}</button></td></tr>)}</tbody></table></div></section>}
+      {tab==='payments' && <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'All assigned requests':'My assigned requests'}</h3><p>UTR, screenshot and response status.</p></div></div><div className="filters"><div className="searchbox"><Search size={16}/><input placeholder="Search UTR or user ID" value={search} onChange={e=>setSearch(e.target.value)}/></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All statuses</option><option value="pending">Pending</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option></select></div><PaymentList rows={filtered} users={users} images={signedImages} admin={profile.role==='admin'} onDecide={decide}/></section>}
+      <footer>© 2026 LIO PAY · Independent payment request management portal</footer>
+    </main>
+  </div>;
+}
+
+function PaymentList({rows,users,images,admin,onDecide}) {
+  if (!rows.length) return <div className="empty">No payment requests yet.</div>;
+  return <div className="payment-list">{rows.map(row=><article className="payment-card" key={row.id}><div className="payment-top"><div><small>{admin ? (users.find(u=>u.id===row.user_id)?.user_code||'User') : 'PAYMENT REQUEST'}</small><h4>UTR: {row.utr_number}</h4><small>{moneyDate(row.created_at)}</small></div><span className={'status '+row.status}>{row.status}</span></div>{images[row.id] && <a href={images[row.id]} target="_blank" rel="noreferrer"><img className="receipt" src={images[row.id]} alt="Payment screenshot"/><span className="image-hint"><Eye size={14}/> View screenshot</span></a>}{row.admin_note&&<p className="muted">Note: {row.admin_note}</p>}{!admin&&row.status==='pending'&&<div className="decision"><button className="accept" onClick={()=>onDecide(row,'accepted')}><CheckCircle2 size={16}/> Accept</button><button className="reject" onClick={()=>onDecide(row,'rejected')}><XCircle size={16}/> Reject</button></div>}</article>)}</div>;
+}
+
 createRoot(document.getElementById('root')).render(<App/>);
