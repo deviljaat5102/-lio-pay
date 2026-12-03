@@ -150,7 +150,7 @@ function App() {
   async function closeAppeal(row) {
     if (!window.confirm('Close this payment dispute? It will disappear from the customer portal.')) return;
     setBusy(true); setMessage('');
-    const {error}=await supabase.from('payment_requests').update({appeal_review_status:'closed'}).eq('id',row.id);
+    const {error}=await supabase.rpc('close_payment_appeal',{p_request_id:row.id});
     if(error) setMessage(error.message);
     else { setMessage('Dispute closed. It will no longer appear to the customer.'); await refreshAdmin(); }
     setBusy(false);
