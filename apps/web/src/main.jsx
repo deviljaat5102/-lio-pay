@@ -34,6 +34,11 @@ function App() {
   const [newUser, setNewUser] = useState({full_name:'',email:'',password:''});
   const [appealFiles, setAppealFiles] = useState({});
   const [appealNotes, setAppealNotes] = useState({});
+  const [payins,setPayins]=useState([]);
+  const [payinFiles,setPayinFiles]=useState({});
+  const [payinUtrs,setPayinUtrs]=useState({});
+  const [payinImages,setPayinImages]=useState({});
+  const [payinForm,setPayinForm]=useState({user_id:'',amount:'',account_name:'',account_number:'',bank_name:'',ifsc_code:'',upi_id:''});
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -52,8 +57,8 @@ function App() {
   }
 
   useEffect(() => {
-    if (profile?.role === 'admin') refreshAdmin();
-    if (profile?.role === 'user') refreshPayments();
+    if (profile?.role === 'admin') { refreshAdmin(); refreshPayins(); }
+    if (profile?.role === 'user') { refreshPayments(); refreshPayins(); }
   }, [profile?.id, profile?.role]);
 
   async function refreshPayments() {
@@ -78,7 +83,37 @@ function App() {
     const bal = await supabase.from('user_balances').select('*');
     if (!bal.error) setBalances(Object.fromEntries((bal.data||[]).map(x=>[x.user_id,x])));
     if (p.error) setMessage(p.error.message); else { setPayments(p.data || []); await loadImages(p.data || []); }
-    if (arguments.length === 0 && arguments) {}
+  }
+
+  async function refreshPayins() {
+    const {data,error}=await supabase.from('payin_requests').select('*').order('created_at',{ascending:false});
+    if(error){setMessage(error.message);return;}
+    setPayins(data||[]);
+    const entries=await Promise.all((data||[]).filter(x=>x.screenshot_path).map(async x=>{const {data:img}=await supabase.storage.from('payment-screenshots').createSignedUrl(x.screenshot_path,900);return [x.id,img?.signedUrl||''];}));
+    setPayinImages(Object.fromEntries(entries));
+  }
+
+  async function createPayin(event){
+    event.preventDefault();setBusy(true);setMessage('');
+    try{
+      const p=payinForm;
+      if(!p.user_id||!p.amount||Number(p.amount)<=0||!p.account_name.trim()||!p.account_number.trim()||!p.bank_name.trim()||!p.ifsc_code.trim()) throw new Error('User, amount and all bank details are required.');
+      const {error}=await supabase.from('payin_requests').insert({user_id:p.user_id,created_by:session.user.id,amount:Number(p.amount),bank_account_name:p.account_name.trim(),bank_account_number:p.account_number.trim(),bank_name:p.bank_name.trim(),ifsc_code:p.ifsc_code.trim().toUpperCase(),upi_id:p.upi_id.trim()||null});
+      if(error)throw error;
+      setPayinForm({user_id:'',amount:'',account_name:'',account_number:'',bank_name:'',ifsc_code:'',upi_id:''});setMessage('Payin details assigned to user.');await refreshPayins();
+    }catch(e){setMessage(e.message)}finally{setBusy(false)}
+  }
+
+  async function submitPayin(row){
+    const file=payinFiles[row.id];if(!file)return setMessage('Choose payment screenshot.');
+    if(!payinUtrs[row.id]?.trim())return setMessage('Enter UTR number.');
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10*1024*1024)return setMessage('Upload JPG, PNG or WebP up to 10 MB.');
+    setBusy(true);setMessage('');
+    try{const ext=file.name.split('.').pop().toLowerCase();const path=session.user.id+'/payments/'+crypto.randomUUID()+'.'+ext;const {error:up}=await supabase.storage.from('payment-screenshots').upload(path,file,{contentType:file.type,upsert:false});if(up)throw up;const {error}=await supabase.rpc('submit_payin_proof',{p_payin_id:row.id,p_utr:payinUtrs[row.id],p_screenshot_path:path});if(error){await supabase.storage.from('payment-screenshots').remove([path]);throw error;}setMessage('Payin proof submitted to Admin.');await refreshPayins();}catch(e){setMessage(e.message)}finally{setBusy(false)}
+  }
+
+  async function reviewPayin(row,decision){
+    const note=window.prompt('Optional note for user:')||'';setBusy(true);setMessage('');const {error}=await supabase.rpc('admin_review_payin',{p_payin_id:row.id,p_decision:decision,p_note:note});if(error)setMessage(error.message);else setMessage('Payin '+decision+'.');await refreshPayins();setBusy(false);
   }
 
   async function loadImages(rows) {
@@ -173,18 +208,33 @@ function App() {
     <aside className="sidebar"><div className="brand"><span className="mark">N</span><b>NEXA PAY</b></div><div className="role-label">{profile.role === 'admin' ? 'ADMIN CONSOLE' : 'CUSTOMER PORTAL'}</div><nav>
       <button className={tab==='overview'?'nav-active':''} onClick={()=>setTab('overview')}><ClipboardList/>Overview</button>
       {profile.role==='admin' && <button className={tab==='users'?'nav-active':''} onClick={()=>setTab('users')}><Users/>Users</button>}
-      <button className={tab==='payments'?'nav-active':''} onClick={()=>setTab('payments')}><WalletCards/>Payment requests</button>
+      <button className={tab==='payments'?'nav-active':''} onClick={()=>setTab('payments')}><ClipboardList/>Orders</button>
+      <button className={tab==='payin'?'nav-active':''} onClick={()=>setTab('payin')}><WalletCards/>Payin</button>
     </nav><div className="sidebar-bottom"><div className="avatar">{(profile.full_name||'U').slice(0,1).toUpperCase()}</div><div className="who"><b>{profile.full_name || 'NEXA PAY User'}</b><small>{profile.user_code}</small></div><button className="logout" title="Sign out" onClick={()=>supabase.auth.signOut()}><LogOut size={18}/></button></div></aside>
-    <main className="main-area"><header className="topbar"><div><span className="eyebrow">{profile.role==='admin'?'ADMINISTRATION':'YOUR ACCOUNT'}</span><h1>{tab==='users'?'User management':tab==='payments'?'Payment requests':'Overview'}</h1></div><button className="refresh" onClick={()=>profile.role==='admin'?refreshAdmin():refreshPayments()}><RefreshCw size={16}/> Refresh</button></header>
+    <main className="main-area"><header className="topbar"><div><span className="eyebrow">{profile.role==='admin'?'ADMINISTRATION':'YOUR ACCOUNT'}</span><h1>{tab==='users'?'User management':tab==='payments'?'Orders':tab==='payin'?'Payin':'Overview'}</h1></div><button className="refresh" onClick={()=>profile.role==='admin'?refreshAdmin():refreshPayments()}><RefreshCw size={16}/> Refresh</button></header>
       {message && <div className="notice">{message}<button onClick={()=>setMessage('')}>×</button></div>}
       {tab==='overview' && <><div className="welcome"><div><span className="eyebrow">NEXA PAY DASHBOARD</span><h2>{profile.role==='admin'?'Manage payment assignments':'Welcome, '+(profile.full_name||'User')}</h2><p>{profile.role==='admin'?'Assign UTR details and review customer responses.':'Your unique account ID and payment request status at a glance.'}</p></div><ShieldCheck size={58}/></div><div className="stats"><article><small>Approved balance</small><b className="green-text">₹{profile.role==='admin'?totals.approved.toFixed(2):Number(myBalance.approved_amount||0).toFixed(2)}</b></article><article><small>Rejected balance</small><b className="red-text">₹{profile.role==='admin'?totals.rejected.toFixed(2):Number(myBalance.rejected_amount||0).toFixed(2)}</b></article><article><small>Total requests</small><b>{payments.length}</b></article><article><small>Pending</small><b className="amber-text">{counts.pending}</b></article><article><small>Accepted</small><b className="green-text">{counts.accepted}</b></article><article><small>Rejected</small><b className="red-text">{counts.rejected}</b></article></div>
       {profile.role==='admin' && <section className="panel"><div className="panel-heading"><div><h3>Assign payment details</h3><p>Assign bank / UPI details and the amount for the customer to pay.</p></div></div><form className="assign-grid" onSubmit={createPayment}><label>Select user<select required value={selectedUser} onChange={e=>setSelectedUser(e.target.value)}><option value="">Choose a user…</option>{users.filter(u=>u.role==='user'&&u.is_active).map(u=><option key={u.id} value={u.id}>{u.user_code} — {u.full_name}</option>)}</select></label><label>Amount (₹)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Enter amount"/></label><label>Account holder name<input required value={bankDetails.account_name} onChange={e=>setBankDetails({...bankDetails,account_name:e.target.value})}/></label><label>Bank name<input required value={bankDetails.bank_name} onChange={e=>setBankDetails({...bankDetails,bank_name:e.target.value})}/></label><label>Account number<input required value={bankDetails.account_number} onChange={e=>setBankDetails({...bankDetails,account_number:e.target.value})}/></label><label>IFSC code<input required value={bankDetails.ifsc_code} onChange={e=>setBankDetails({...bankDetails,ifsc_code:e.target.value})}/></label><label>UPI ID (optional)<input value={bankDetails.upi_id} onChange={e=>setBankDetails({...bankDetails,upi_id:e.target.value})}/></label><button className="primary" disabled={busy}>Assign to user</button></form></section>}
       <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'Latest payment responses':'Your payment requests'}</h3><p>Latest updates from your payment activity.</p></div><button className="link-button" onClick={()=>setTab('payments')}>View all</button></div><PaymentList rows={payments.slice(0,5)} users={users} images={signedImages} admin={profile.role==='admin'} onReviewUserProof={reviewUserProof} onSubmitUserProof={submitUserProof} userProofFiles={userProofFiles} setUserProofFiles={setUserProofFiles} userProofUtrs={userProofUtrs} setUserProofUtrs={setUserProofUtrs} busy={busy} onDecide={decide} onAppeal={submitAppeal} onCloseAppeal={closeAppeal} appealFiles={appealFiles} setAppealFiles={setAppealFiles} appealNotes={appealNotes} setAppealNotes={setAppealNotes}/></section></>}
       {tab==='users' && profile.role==='admin' && <><section className="panel"><div className="panel-heading"><div><h3>Create new user</h3><p>Create a customer account directly. Email confirmation is completed automatically.</p></div></div><form className="assign-grid" onSubmit={async e=>{e.preventDefault();setBusy(true);setMessage('');const {data,error}=await supabase.functions.invoke('admin-user-management',{body:{action:'create',...newUser}});if(error||data?.error)setMessage(data?.error||error.message);else{setMessage('User account created: '+data.user.email);setNewUser({full_name:'',email:'',password:''});await refreshAdmin();}setBusy(false);}}><label>Full name<input required value={newUser.full_name} onChange={e=>setNewUser({...newUser,full_name:e.target.value})} placeholder="Customer full name"/></label><label>Email address<input required type="email" value={newUser.email} onChange={e=>setNewUser({...newUser,email:e.target.value})} placeholder="customer@example.com"/></label><label>Temporary password<input required minLength="8" type="text" value={newUser.password} onChange={e=>setNewUser({...newUser,password:e.target.value})} placeholder="At least 8 characters"/></label><button className="primary" disabled={busy}>{busy?'Creating…':'Create user account'}</button></form></section><section className="panel"><div className="panel-heading"><div><h3>Registered users</h3><p>Unique IDs are generated automatically when users register.</p></div><span className="count-pill">{users.length} accounts</span></div><div className="table-wrap"><table><thead><tr><th>Unique ID</th><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>{users.map(u=><tr key={u.id}><td><b>{u.user_code}</b></td><td>{u.full_name||'—'}</td><td>{authUsers[u.id]?.email||'—'}</td><td>{u.role}</td><td><span className={'status '+(u.is_active?'accepted':'rejected')}>{u.is_active?'Active':'Disabled'}</span></td><td><button className="small-button" onClick={()=>toggleUser(u)}>{u.is_active?'Disable':'Enable'}</button> <button className="small-button reset-button" onClick={async()=>{if(!window.confirm('Reset approved and rejected totals for '+(u.full_name||u.user_code)+' to ₹0?'))return;const {error}=await supabase.rpc('admin_reset_user_balance',{p_user_id:u.id});if(error)setMessage(error.message);else{setMessage('User balance totals reset to ₹0.');await refreshAdmin();}}}>Reset balance</button></td></tr>)}</tbody></table></div></section></>}
-      {tab==='payments' && <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'All assigned requests':'My assigned requests'}</h3><p>UTR, screenshot and response status.</p></div></div><div className="filters"><div className="searchbox"><Search size={16}/><input placeholder="Search UTR or user ID" value={search} onChange={e=>setSearch(e.target.value)}/></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All statuses</option><option value="pending">Pending</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option></select></div><PaymentList rows={filtered} users={users} images={signedImages} admin={profile.role==='admin'} onReviewUserProof={reviewUserProof} onSubmitUserProof={submitUserProof} userProofFiles={userProofFiles} setUserProofFiles={setUserProofFiles} userProofUtrs={userProofUtrs} setUserProofUtrs={setUserProofUtrs} busy={busy} onDecide={decide} onAppeal={submitAppeal} appealFiles={appealFiles} setAppealFiles={setAppealFiles} appealNotes={appealNotes} setAppealNotes={setAppealNotes}/></section>}
+      {tab==='payin' && <>{profile.role==='admin' && <section className="panel"><div className="panel-heading"><div><h3>Assign Payin bank details</h3><p>This is a separate Payin workflow. It does not change Orders.</p></div></div><form className="assign-grid payin-grid" onSubmit={createPayin}><label>Select user<select required value={payinForm.user_id} onChange={e=>setPayinForm({...payinForm,user_id:e.target.value})}><option value="">Choose user…</option>{users.filter(u=>u.role==='user'&&u.is_active).map(u=><option key={u.id} value={u.id}>{u.user_code} — {u.full_name}</option>)}</select></label><label>Amount (₹)<input required type="number" min="0.01" step="0.01" value={payinForm.amount} onChange={e=>setPayinForm({...payinForm,amount:e.target.value})}/></label><label>Account holder<input required value={payinForm.account_name} onChange={e=>setPayinForm({...payinForm,account_name:e.target.value})}/></label><label>Bank name<input required value={payinForm.bank_name} onChange={e=>setPayinForm({...payinForm,bank_name:e.target.value})}/></label><label>Account number<input required value={payinForm.account_number} onChange={e=>setPayinForm({...payinForm,account_number:e.target.value})}/></label><label>IFSC code<input required value={payinForm.ifsc_code} onChange={e=>setPayinForm({...payinForm,ifsc_code:e.target.value})}/></label><label>UPI ID (optional)<input value={payinForm.upi_id} onChange={e=>setPayinForm({...payinForm,upi_id:e.target.value})}/></label><button className="primary" disabled={busy}>Assign Payin</button></form></section>}<section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'Payin submissions':'My Payin requests'}</h3><p>Bank details, user UTR and screenshot; Admin approves or rejects here.</p></div><button className="refresh" onClick={refreshPayins}><RefreshCw size={15}/> Refresh</button></div><PayinList rows={payins} admin={profile.role==='admin'} images={payinImages} files={payinFiles} setFiles={setPayinFiles} utrs={payinUtrs} setUtrs={setPayinUtrs} busy={busy} onSubmit={submitPayin} onReview={reviewPayin}/></section></>}
+      {tab==='payments' && <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'Orders':'My Orders'}</h3><p>Existing order accept / reject and dispute workflow (kept separate from Payin).</p></div></div><div className="filters"><div className="searchbox"><Search size={16}/><input placeholder="Search UTR or user ID" value={search} onChange={e=>setSearch(e.target.value)}/></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All statuses</option><option value="pending">Pending</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option></select></div><PaymentList rows={filtered} users={users} images={signedImages} admin={profile.role==='admin'} onReviewUserProof={reviewUserProof} onSubmitUserProof={submitUserProof} userProofFiles={userProofFiles} setUserProofFiles={setUserProofFiles} userProofUtrs={userProofUtrs} setUserProofUtrs={setUserProofUtrs} busy={busy} onDecide={decide} onAppeal={submitAppeal} appealFiles={appealFiles} setAppealFiles={setAppealFiles} appealNotes={appealNotes} setAppealNotes={setAppealNotes}/></section>}
       <footer>© 2026 NEXA PAY · Independent payment request management portal</footer>
     </main>
   </div>;
+}
+
+
+function PayinList({rows,admin,images,files,setFiles,utrs,setUtrs,busy,onSubmit,onReview}){
+ if(!rows.length)return <div className="empty">No Payin requests yet.</div>;
+ return <div className="payment-list">{rows.map(row=><article className="payment-card" key={row.id}>
+  <div className="payment-top"><div><small>{admin?'CUSTOMER PAYIN':'PAYIN REQUEST'}</small><h4>Amount: ₹{Number(row.amount||0).toFixed(2)}</h4><small>{moneyDate(row.created_at)}</small></div><span className={'status '+row.status}>{row.status}</span></div>
+  <div className="bank-details"><b>Bank transfer details</b><p>Account holder: {row.bank_account_name}</p><p>Bank: {row.bank_name}</p><p>Account number: {row.bank_account_number}</p><p>IFSC: {row.ifsc_code}</p>{row.upi_id&&<p>UPI ID: {row.upi_id}</p>}</div>
+  {!admin&&row.status==='pending'&&!row.submitted_at&&<form className="appeal-form" onSubmit={e=>{e.preventDefault();onSubmit(row)}}><b>Submit Payin proof</b><label>UTR number<input required value={utrs[row.id]||''} onChange={e=>setUtrs(v=>({...v,[row.id]:e.target.value}))} placeholder="Enter UTR / reference number"/></label><label>Payment screenshot<input required type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setFiles(v=>({...v,[row.id]:e.target.files?.[0]||null}))}/></label><button className="primary" disabled={busy||!files[row.id]}>Submit Payin</button></form>}
+  {row.submitted_at&&<div className="appeal-preview"><b>Customer payment proof</b><p>UTR: {row.utr_number}</p>{images[row.id]&&<a href={images[row.id]} target="_blank" rel="noreferrer"><img className="receipt" src={images[row.id]} alt="Payin screenshot"/><span className="image-hint">View Payin screenshot</span></a>}</div>}
+  {row.admin_note&&<p className="muted">Admin note: {row.admin_note}</p>}
+  {admin&&row.submitted_at&&row.status==='pending'&&<div className="decision"><button className="accept" disabled={busy} onClick={()=>onReview(row,'accepted')}>Approve Payin</button><button className="reject" disabled={busy} onClick={()=>onReview(row,'rejected')}>Reject Payin</button></div>}
+ </article>)}</div>;
 }
 
 function PaymentList({rows,users,images,admin,onReviewUserProof,onSubmitUserProof,userProofFiles,setUserProofFiles,userProofUtrs,setUserProofUtrs,busy,onDecide,onAppeal,onCloseAppeal,appealFiles,setAppealFiles,appealNotes,setAppealNotes}) {
