@@ -29,6 +29,8 @@ function App() {
   const [signedImages, setSignedImages] = useState({});
   const [authUsers, setAuthUsers] = useState({});
   const [newUser, setNewUser] = useState({full_name:'',email:'',password:''});
+  const [appealFiles, setAppealFiles] = useState({});
+  const [appealNotes, setAppealNotes] = useState({});
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -78,11 +80,12 @@ function App() {
 
   async function loadImages(rows) {
     const pairs = await Promise.all(rows.map(async (row) => {
-      if (!row.screenshot_path) return [row.id, ''];
-      const { data } = await supabase.storage.from('payment-screenshots').createSignedUrl(row.screenshot_path, 900);
-      return [row.id, data?.signedUrl || ''];
+      const pairsForRow = [];
+      if (row.screenshot_path) { const { data } = await supabase.storage.from('payment-screenshots').createSignedUrl(row.screenshot_path, 900); pairsForRow.push([row.id, data?.signedUrl || '']); }
+      if (row.appeal_screenshot_path) { const { data } = await supabase.storage.from('payment-screenshots').createSignedUrl(row.appeal_screenshot_path, 900); pairsForRow.push([row.id + ':appeal', data?.signedUrl || '']); }
+      return pairsForRow;
     }));
-    setSignedImages(Object.fromEntries(pairs));
+    setSignedImages(Object.fromEntries(pairs.flat()));
   }
 
   async function authenticate(event) {
@@ -125,6 +128,25 @@ function App() {
     await refreshPayments(); setBusy(false);
   }
 
+  async function submitAppeal(row) {
+    const file = appealFiles[row.id];
+    if (!file) return setMessage('Please choose your payment-not-received screenshot.');
+    if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) return setMessage('Upload JPG, PNG or WebP image up to 10 MB.');
+    setBusy(true); setMessage('');
+    try {
+      const ext = file.name.split('.').pop().toLowerCase();
+      const path = session.user.id + '/appeals/' + crypto.randomUUID() + '.' + ext;
+      const { error: uploadError } = await supabase.storage.from('payment-screenshots').upload(path,file,{contentType:file.type,upsert:false});
+      if (uploadError) throw uploadError;
+      const { error } = await supabase.rpc('submit_payment_appeal',{p_request_id:row.id,p_screenshot_path:path,p_note:appealNotes[row.id]||null});
+      if (error) { await supabase.storage.from('payment-screenshots').remove([path]); throw error; }
+      setAppealFiles(prev=>({...prev,[row.id]:null}));
+      setAppealNotes(prev=>({...prev,[row.id]:''}));
+      setMessage('Your payment-not-received screenshot has been sent to Admin.');
+      await refreshPayments();
+    } catch(e) { setMessage(e.message); } finally { setBusy(false); }
+  }
+
   async function toggleUser(user) {
     const { error } = await supabase.from('profiles').update({ is_active: !user.is_active }).eq('id', user.id);
     if (error) setMessage(error.message); else { setMessage('User status updated.'); await refreshAdmin(); }
@@ -150,17 +172,17 @@ function App() {
       {message && <div className="notice">{message}<button onClick={()=>setMessage('')}>×</button></div>}
       {tab==='overview' && <><div className="welcome"><div><span className="eyebrow">NEXA PAY DASHBOARD</span><h2>{profile.role==='admin'?'Manage payment assignments':'Welcome, '+(profile.full_name||'User')}</h2><p>{profile.role==='admin'?'Assign UTR details and review customer responses.':'Your unique account ID and payment request status at a glance.'}</p></div><ShieldCheck size={58}/></div><div className="stats"><article><small>Approved balance</small><b className="green-text">₹{profile.role==='admin'?totals.approved.toFixed(2):Number(myBalance.approved_amount||0).toFixed(2)}</b></article><article><small>Rejected balance</small><b className="red-text">₹{profile.role==='admin'?totals.rejected.toFixed(2):Number(myBalance.rejected_amount||0).toFixed(2)}</b></article><article><small>Total requests</small><b>{payments.length}</b></article><article><small>Pending</small><b className="amber-text">{counts.pending}</b></article><article><small>Accepted</small><b className="green-text">{counts.accepted}</b></article><article><small>Rejected</small><b className="red-text">{counts.rejected}</b></article></div>
       {profile.role==='admin' && <section className="panel"><div className="panel-heading"><div><h3>Assign payment details</h3><p>Select a registered user and attach UTR plus receipt image.</p></div></div><form className="assign-grid" onSubmit={createPayment}><label>Select user<select required value={selectedUser} onChange={e=>setSelectedUser(e.target.value)}><option value="">Choose a user…</option>{users.filter(u=>u.role==='user'&&u.is_active).map(u=><option key={u.id} value={u.id}>{u.user_code} — {u.full_name}</option>)}</select></label><label>Amount (₹)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Enter amount"/></label><label>UTR number<input required value={utr} onChange={e=>setUtr(e.target.value)} placeholder="Enter transaction UTR"/></label><label className="upload-label">Payment screenshot<input required type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setScreenshot(e.target.files?.[0]||null)}/><span><UploadCloud size={18}/>{screenshot?.name||'Choose image (max 10 MB)'}</span></label><button className="primary" disabled={busy}>Assign to user</button></form></section>}
-      <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'Latest payment responses':'Your payment requests'}</h3><p>Latest updates from your payment activity.</p></div><button className="link-button" onClick={()=>setTab('payments')}>View all</button></div><PaymentList rows={payments.slice(0,5)} users={users} images={signedImages} admin={profile.role==='admin'} onDecide={decide}/></section></>}
+      <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'Latest payment responses':'Your payment requests'}</h3><p>Latest updates from your payment activity.</p></div><button className="link-button" onClick={()=>setTab('payments')}>View all</button></div><PaymentList rows={payments.slice(0,5)} users={users} images={signedImages} admin={profile.role==='admin'} onDecide={decide} onAppeal={submitAppeal} appealFiles={appealFiles} setAppealFiles={setAppealFiles} appealNotes={appealNotes} setAppealNotes={setAppealNotes} busy={busy}/></section></>}
       {tab==='users' && profile.role==='admin' && <><section className="panel"><div className="panel-heading"><div><h3>Create new user</h3><p>Create a customer account directly. Email confirmation is completed automatically.</p></div></div><form className="assign-grid" onSubmit={async e=>{e.preventDefault();setBusy(true);setMessage('');const {data,error}=await supabase.functions.invoke('admin-user-management',{body:{action:'create',...newUser}});if(error||data?.error)setMessage(data?.error||error.message);else{setMessage('User account created: '+data.user.email);setNewUser({full_name:'',email:'',password:''});await refreshAdmin();}setBusy(false);}}><label>Full name<input required value={newUser.full_name} onChange={e=>setNewUser({...newUser,full_name:e.target.value})} placeholder="Customer full name"/></label><label>Email address<input required type="email" value={newUser.email} onChange={e=>setNewUser({...newUser,email:e.target.value})} placeholder="customer@example.com"/></label><label>Temporary password<input required minLength="8" type="text" value={newUser.password} onChange={e=>setNewUser({...newUser,password:e.target.value})} placeholder="At least 8 characters"/></label><button className="primary" disabled={busy}>{busy?'Creating…':'Create user account'}</button></form></section><section className="panel"><div className="panel-heading"><div><h3>Registered users</h3><p>Unique IDs are generated automatically when users register.</p></div><span className="count-pill">{users.length} accounts</span></div><div className="table-wrap"><table><thead><tr><th>Unique ID</th><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>{users.map(u=><tr key={u.id}><td><b>{u.user_code}</b></td><td>{u.full_name||'—'}</td><td>{authUsers[u.id]?.email||'—'}</td><td>{u.role}</td><td><span className={'status '+(u.is_active?'accepted':'rejected')}>{u.is_active?'Active':'Disabled'}</span></td><td><button className="small-button" onClick={()=>toggleUser(u)}>{u.is_active?'Disable':'Enable'}</button> <button className="small-button reset-button" onClick={async()=>{if(!window.confirm('Reset approved and rejected totals for '+(u.full_name||u.user_code)+' to ₹0?'))return;const {error}=await supabase.rpc('admin_reset_user_balance',{p_user_id:u.id});if(error)setMessage(error.message);else{setMessage('User balance totals reset to ₹0.');await refreshAdmin();}}}>Reset balance</button></td></tr>)}</tbody></table></div></section></>}
-      {tab==='payments' && <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'All assigned requests':'My assigned requests'}</h3><p>UTR, screenshot and response status.</p></div></div><div className="filters"><div className="searchbox"><Search size={16}/><input placeholder="Search UTR or user ID" value={search} onChange={e=>setSearch(e.target.value)}/></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All statuses</option><option value="pending">Pending</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option></select></div><PaymentList rows={filtered} users={users} images={signedImages} admin={profile.role==='admin'} onDecide={decide}/></section>}
+      {tab==='payments' && <section className="panel"><div className="panel-heading"><div><h3>{profile.role==='admin'?'All assigned requests':'My assigned requests'}</h3><p>UTR, screenshot and response status.</p></div></div><div className="filters"><div className="searchbox"><Search size={16}/><input placeholder="Search UTR or user ID" value={search} onChange={e=>setSearch(e.target.value)}/></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All statuses</option><option value="pending">Pending</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option></select></div><PaymentList rows={filtered} users={users} images={signedImages} admin={profile.role==='admin'} onDecide={decide} onAppeal={submitAppeal} appealFiles={appealFiles} setAppealFiles={setAppealFiles} appealNotes={appealNotes} setAppealNotes={setAppealNotes} busy={busy}/></section>}
       <footer>© 2026 NEXA PAY · Independent payment request management portal</footer>
     </main>
   </div>;
 }
 
-function PaymentList({rows,users,images,admin,onDecide}) {
+function PaymentList({rows,users,images,admin,onDecide,onAppeal,appealFiles,setAppealFiles,appealNotes,setAppealNotes,busy}) {
   if (!rows.length) return <div className="empty">No payment requests yet.</div>;
-  return <div className="payment-list">{rows.map(row=><article className="payment-card" key={row.id}><div className="payment-top"><div><small>{admin ? (users.find(u=>u.id===row.user_id)?.user_code||'User') : 'PAYMENT REQUEST'}</small><h4>UTR: {row.utr_number}</h4><strong className="amount-label">Amount: ₹{Number(row.amount||0).toFixed(2)}</strong><small>{moneyDate(row.created_at)}</small></div><span className={'status '+row.status}>{row.status}</span></div>{images[row.id] && <a href={images[row.id]} target="_blank" rel="noreferrer"><img className="receipt" src={images[row.id]} alt="Payment screenshot"/><span className="image-hint"><Eye size={14}/> View screenshot</span></a>}{row.admin_note&&<p className="muted">Note: {row.admin_note}</p>}{!admin&&row.status==='pending'&&<div className="decision"><button className="accept" onClick={()=>onDecide(row,'accepted')}><CheckCircle2 size={20}/> Approve</button><button className="reject" onClick={()=>onDecide(row,'rejected')}><XCircle size={20}/> Reject</button></div>}</article>)}</div>;
+  return <div className="payment-list">{rows.map(row=><article className="payment-card" key={row.id}><div className="payment-top"><div><small>{admin ? (users.find(u=>u.id===row.user_id)?.user_code||'User') : 'PAYMENT REQUEST'}</small><h4>UTR: {row.utr_number}</h4><strong className="amount-label">Amount: ₹{Number(row.amount||0).toFixed(2)}</strong><small>{moneyDate(row.created_at)}</small></div><span className={'status '+row.status}>{row.status}</span></div>{images[row.id] && <a href={images[row.id]} target="_blank" rel="noreferrer"><img className="receipt" src={images[row.id]} alt="Payment screenshot"/><span className="image-hint"><Eye size={14}/> View screenshot</span></a>}{row.admin_note&&<p className="muted">Note: {row.admin_note}</p>}{row.appeal_screenshot_path && <div className="appeal-preview"><b>Payment-not-received proof {row.appeal_review_status==='pending'?'· Awaiting admin review':''}</b>{images[row.id+':appeal']&&<a href={images[row.id+':appeal']} target="_blank" rel="noreferrer"><img className="receipt" src={images[row.id+':appeal']} alt="Customer dispute screenshot"/><span className="image-hint"><Eye size={14}/> View customer proof</span></a>}{row.appeal_note&&<p className="muted">Customer note: {row.appeal_note}</p>}</div>}{!admin&&row.status==='rejected'&&<form className="appeal-form" onSubmit={e=>{e.preventDefault();onAppeal(row)}}><b>Payment not received?</b><p className="muted">Upload a screenshot showing that the payment has not reached you. Admin will see it with this rejected request.</p><label>Screenshot<input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setAppealFiles(prev=>({...prev,[row.id]:e.target.files?.[0]||null}))}/></label><label>Note (optional)<textarea value={appealNotes[row.id]||''} onChange={e=>setAppealNotes(prev=>({...prev,[row.id]:e.target.value}))} placeholder="Tell Admin what happened" rows="2"/></label><button className="primary" disabled={busy||!appealFiles[row.id]}>{busy?'Uploading…':row.appeal_screenshot_path?'Resubmit proof':'Submit proof to Admin'}</button></form>}{!admin&&row.status==='pending'&&<div className="decision"><button className="accept" onClick={()=>onDecide(row,'accepted')}><CheckCircle2 size={20}/> Approve</button><button className="reject" onClick={()=>onDecide(row,'rejected')}><XCircle size={20}/> Reject</button></div>}</article>)}</div>;
 }
 
 createRoot(document.getElementById('root')).render(<App/>);
